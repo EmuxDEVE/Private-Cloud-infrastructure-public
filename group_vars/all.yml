@@ -1,0 +1,232 @@
+---
+# include control node in targets (used for three node swarm setups)
+include_controlnode_in_targets: false
+
+# networks
+workload_network: 192.168.255.0/24
+storage_network: 10.10.255.0/24
+
+# domain name
+domain_name: vcc.local
+
+# docker images to build using files in roles/docker-images/files/images/[image_name]
+docker_build_images:
+  - forgejo
+  - authelia
+  - grafana
+
+# build args for each image
+docker_build_args:
+  forgejo:
+    VERSION: "11.0.8"
+  authelia:
+    VERSION: "4.39.14"
+  grafana:
+    VERSION: "12.3.0"
+
+# data directory: where persistent data is stored on each target node
+data_dir: "/data"
+
+#### SWARM #####
+
+# keepalive settings (VRRP): provide a single virtual IP for the swarm
+keepalive_virtual_ip: 192.168.255.100
+keepalive_auth_pass: "{{ vaulted_keepalive_auth_pass if production_mode else 'secretpass' }}"
+vaulted_keepalive_auth_pass: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          63666433613631316634636131393638383632346661366338346266623839326263653239336337
+          3162363339383737323439313733326166663834613766300a643939353530313665633366393362
+          61353366333763663465316261666636333266616432373566653334646135326263376366303464
+          6161633962343837390a313964613666363934613835653433613930653934666235383830643166
+          6231
+# registry settings: private docker registry for swarm nodes
+use_private_registry: true
+registry_address: "registry.{{ domain_name }}:5000"
+registry_nuke_data_directory: true
+
+# swarm settings
+swarm_force_reinit: true # force reinitialization of swarm on all nodes
+
+# swarm services configuration
+# Create directories to persist container data on {{ data_dir }}/[data_directory]
+stack_data_directories:
+  - postgres
+  - forgejo
+  - redis
+  - grafana
+  - loki_data
+  - prometheus_data
+stack_nuke_data_directories: true # you WILL lose your data
+
+# Set specific ownership/permissions for data directories
+stack_dir_permissions:
+  grafana:
+    owner: "472"
+    group: "472"
+    mode: "0750"
+  loki_data:
+    owner: "10001"
+    group: "10001"
+    mode: "0750"
+  prometheus_data:
+    owner: "65534"
+    group: "65534"
+    mode: "0750"
+
+# List of directories to copy files from roles/swarm-services/templates/configs/[config_directory]
+# to {{ data_dir }}/configs/[config_directory] applying templating
+stack_config_directories: 
+  - traefik
+  - pgsql
+  - authelia
+  - forgejo
+  - grafana
+  - grafana/dashboards
+  - alloy
+  - prometheus
+stack_nuke_config_directories: true # you WILL lose your data
+
+# List of compose files to deploy the stack from roles/swarm-services/templates/
+stack_file_names:
+   - traefik-compose.yml
+   - monitoring-compose.yml
+   - docker-compose.yml
+stack_recreate: true
+
+# Enable/disable asserts 
+enable_asserts: true
+
+# Production/Development mode
+production_mode: false
+
+# Services variables (environment variables/config files)
+
+# postgres
+forgejo_db_user: forgejo
+# TODO[VCC-025]: Password protected via Vault
+forgejo_db_password: "{{ vaulted_db_password if production_mode else 'forgejo_pass' }}"
+vaulted_db_password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          64353237366337366563346534343063333839653036353366356335353734363731633137643936
+          6661393238303162633764336636656430653135326462330a653765383735306134323536306639
+          65656162386561386336393161313163393930376434303339623463663866613830313133643638
+          3731613735343966650a386638346632656461663932346661626563343263636663383436383765
+          3236
+forgejo_db_name: forgejo
+
+db_user: "{{ forgejo_db_user }}"
+db_password: "{{ forgejo_db_password }}"
+db_name: "{{ forgejo_db_name }}"
+
+# authelia
+authelia_db_user: authelia
+authelia_db_password: "{{ vaulted_authelia_db_password if production_mode else 'authelia_pass' }}"
+vaulted_authelia_db_password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          39393538356632653038653566383938373534376365616461333938623461303432383932316365
+          6561666362366266666339633734363334656464613431630a643834626661383631653038383238
+          33366639393235636538646566646332373032356164376630386563366362613936613265373137
+          3931313931616139330a653538363464643136363730393938376264613137653963386562353937
+          3739
+authelia_db_name: autheliadb
+authelia_db: "{{ authelia_db_name }}"  
+authelia_url: "https://auth.{{ domain_name }}"
+authelia_port: 9091
+authelia_port_metrics: 9959
+# this path is for the Ansible role to generate the jwks key
+jwks_key_path: "{{ data_dir }}/jwks/jwks.key"
+
+# OIDC clients list
+authelia_oidc_clients:
+  # forgejo client
+  - id: "{{ forgejo_oidc_client_id}}"
+    secret: "{{ forgejo_oidc_client_secret }}"
+    token_endpoint_auth_method: "client_secret_post"
+    authorization_policy: "one_factor"
+    public: false
+    redirect_uris:
+      - "https://git.{{ domain_name }}/user/oauth2/authelia/callback"
+    scopes:
+      - "openid"
+      - "profile"
+      - "email"
+      - "groups"
+      
+  # grafana client
+  - id: "{{ grafana_oidc_client_id }}"
+    description: Grafana
+    secret: "{{ grafana_oidc_client_secret }}"
+    token_endpoint_auth_method: "client_secret_post"
+    authorization_policy: "one_factor"
+    public: false
+    redirect_uris:
+      - "https://mon.{{ domain_name }}/login/generic_oauth"
+    scopes:
+      - "openid"
+      - "profile"
+      - "email"
+      - "groups"
+  
+# forgejo
+# admin and root are reserved names
+forgejo_admin_username: siteadmin
+# TODO[VCC-025]: Password protected via Vault
+forgejo_admin_password: "{{ vaulted_forgejo_admin_password if production_mode else 'admin' }}"
+vaulted_forgejo_admin_password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          38323731363063656234313233353963326330633232383965366230373834356634663464326130
+          3435366534636565616264386266343335353233663233650a333432633037333163333738343338
+          36396433303065353132333236613634366337646430373238356631613835396263653466623036
+          3261363331646336350a663835356561623433363966333162346664366532316162663833373735
+          3439
+forgejo_admin_email: admin@{{ domain_name }}
+forgejo_oidc_url: "{{ authelia_url }}"
+forgejo_oidc_client_id: forgejo
+forgejo_oidc_client_secret: "{{ vaulted_forgejo_oidc_client_secret if production_mode else 'forgejo_secret' }}"
+vaulted_forgejo_oidc_client_secret: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          66346535376234323063643666643232373236306664343434353530616538333338613266646536
+          3339643030636337333834633637356635363365303065630a313565343563346663313162336234
+          35343333663437326462663263666630393536393837353234633932336133653532623737666537
+          3633306239376336340a386637303533303436636166376338346137353137356232653531653233
+          66613835656566656165333138326163616232346430383938613530333430353666
+forgejo_port: 3200
+
+# grafana
+grafana_admin_user: admin
+# TODO[VCC-025]: Password protected via Vault
+grafana_admin_password: "{{ vaulted_grafana_admin_password if production_mode else 'admin' }}"
+vaulted_grafana_admin_password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          39343133353563393361633361373536653437363334623164326537333331306532666332633061
+          3263333234313062363438653030373735663763336262660a643137626638313035663963653965
+          61333230616661323432366162663330353062653437306232376233373432613236633465393433
+          3335393135393434340a326132376563316236633237373535316636306435613366376333343663
+          3139
+grafana_db_user: grafana
+# TODO[VCC-025]: Password protected via Vault
+grafana_db_password: "{{ vaulted_grafana_db_password if production_mode else 'grafana_pass' }}"
+vaulted_grafana_db_password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          34313131366530383366656163656431623330376361303564616332373633653837363033363735
+          3236376237626530353931303336353366363134343333380a396437356430326465353562626534
+          64393932633833393137643461646163313434303739623435623363303562383637393664666137
+          6339363933303232350a316463323865383163643039663661313066616135613036656137323137
+          6265
+grafana_db: grafanadb
+grafana_oidc_client_id: grafana
+grafana_oidc_client_secret: "{{ vaulted_grafana_oidc_client_secret if production_mode else 'grafana_secret' }}"
+vaulted_grafana_oidc_client_secret: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          37386366393565383835376635613237613339366234393430663231366633613332623931336138
+          6530333435343339316638633161653962303764393133390a636661353836326565616530326139
+          39333339353130643632336134356464386635643664633739623566346164343630626362306237
+          6166663730666235330a663335653538376633313834326637393638653766393538303363356235
+          62636462373566363530643534633533666439336463393565333731393462613130
+grafana_port: 3000
+
+# alloy
+alloy_port: 9000
+# change to reduce scrape frequency and resource usage 
+alloy_scrape_interval: 15s
+alloy_scrape_timeout: 10s

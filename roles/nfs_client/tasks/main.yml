@@ -1,0 +1,34 @@
+---
+# TODO[VCC-002]: Implement tasks for NFS client setup. Make sure to use the storage network for NFS mount
+
+- name: Install NFS client
+  ansible.builtin.apt:
+    name: nfs-common
+    state: present
+    update_cache: yes
+
+- name: Create NFS share directory (mount point)
+  ansible.builtin.file:
+    path: "{{ data_dir | default('/data') }}"
+    state: directory
+    mode: '0777'
+
+- name: Mount NFS share using storage network
+  ansible.builtin.mount:
+    path: "{{ data_dir | default('/data') }}"
+    src: "storage.vcc.local:{{ nfs_dir | default('/data') }}"
+    fstype: nfs
+    opts: rw,sync,hard
+    state: mounted
+
+## check mount
+- block:
+  - name: Get mount information
+    command: cat /proc/mounts
+    register: mounts_out
+  - assert:
+      that:
+        # Verifica che il mount punti a storage.vcc.local (o IP storage) e monti su /data
+        - mounts_out.stdout is search('storage\\.' ~ domain_name | regex_escape ~ ':/data.*clientaddr=' ~ storage_IP | regex_escape ~ '.*')
+      fail_msg: "NFS share not mounted correctly"
+  when: enable_asserts

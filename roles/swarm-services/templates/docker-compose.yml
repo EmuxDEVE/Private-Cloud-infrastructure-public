@@ -1,0 +1,114 @@
+services:
+  db:
+    # TODO[VCC-012]: Configure docker compose for postgres
+    image: postgres:16
+    environment:
+      - POSTGRES_USER={{ forgejo_db_user }}
+      - POSTGRES_PASSWORD={{ forgejo_db_password }}
+      - POSTGRES_DB={{ forgejo_db_name }}
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    volumes:
+      - "{{ data_dir }}/postgres:/var/lib/postgresql/data"
+      # Mount the init script to create the second database (Authelia)
+      - "{{ data_dir }}/configs/pgsql:/docker-entrypoint-initdb.d:ro"
+    networks:
+      net:
+        aliases:
+          - db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U {{ forgejo_db_user }}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  forgejo:
+    # TODO[VCC-013]: Configure docker compose for forgejo
+    image: "{{ registry_address }}/forgejo"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--spider", "http://localhost:{{ forgejo_port }}/api/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    deploy:
+      replicas: 2
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.forgejo.rule=Host(`git.{{ domain_name }}`)"
+        - "traefik.http.routers.forgejo.entrypoints=websecure"
+        - "traefik.http.routers.forgejo.tls=true"
+        - "traefik.http.services.forgejo.loadbalancer.server.port={{ forgejo_port }}"
+    environment:
+      - FORGEJO__database__DB_TYPE=postgres
+      - FORGEJO__database__HOST=db:5432
+      - FORGEJO__database__NAME={{ forgejo_db_name }}
+      - FORGEJO__database__USER={{ forgejo_db_user }}
+      - FORGEJO__database__PASSWD={{ forgejo_db_password }}
+      - FORGEJO_ADMIN_NAME={{ forgejo_admin_username }}
+      - FORGEJO_ADMIN_PASSWORD={{ forgejo_admin_password }}
+      - FORGEJO_ADMIN_EMAIL={{ forgejo_admin_email }}
+      - OIDC_CLIENT_ID={{ forgejo_oidc_client_id }}
+      - OIDC_CLIENT_SECRET={{ forgejo_oidc_client_secret }}
+    volumes:
+      - "{{ data_dir }}/forgejo:/data"
+      - "{{ data_dir }}/configs/forgejo/forgejo.ini:/data/gitea/conf/app.ini"
+      - "{{ data_dir }}/certs/ca.crt:/usr/local/share/ca-certificates/vcc-ca.crt:ro"
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    depends_on:
+      - db
+    networks:
+      net:
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+    volumes:
+      - "{{ data_dir }}/redis:/data"
+    networks:
+      - net
+
+  authelia:
+    # TODO[VCC-014]: Configure docker compose for authelia
+    image: "{{ registry_address }}/authelia"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--spider", "http://localhost:9091/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    secrets:
+      - jwks_key
+    environment:
+      - TZ=Europe/Rome
+      #- AUTHELIA_IDENTITY_PROVIDERS_OIDC_ISSUER_PRIVATE_KEY_FILE=/run/secrets/jwks_key
+      # Database connection parameters (can also be in config.yml)
+      - AUTHELIA_STORAGE_POSTGRES_DATABASE={{ authelia_db_name }}
+      - AUTHELIA_STORAGE_POSTGRES_USERNAME={{ authelia_db_user }}
+      - AUTHELIA_STORAGE_POSTGRES_PASSWORD={{ authelia_db_password }}
+    deploy:
+      replicas: 2
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.authelia.rule=Host(`auth.{{ domain_name }}`)"
+        - "traefik.http.routers.authelia.entrypoints=websecure"
+        - "traefik.http.routers.authelia.tls=true"
+        - "traefik.http.services.authelia.loadbalancer.server.port=9091"
+    volumes:
+      - "{{ data_dir }}/configs/authelia:/config"
+    depends_on:
+      - db
+      - redis
+    networks:
+      net:
+
+secrets:
+  jwks_key:
+    file: "{{ data_dir }}/jwks/jwks.key"
+
+networks:
+  net:
